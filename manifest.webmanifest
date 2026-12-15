@@ -1,0 +1,17 @@
+{
+  "name": "轻记账 · 项目总账",
+  "short_name": "轻记账",
+  "description": "零依赖本地记账：流水 / 统计 / 总账 / 项目 / 预算 / 存钱计划，数据只存本机",
+  "lang": "zh-CN",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#f5f6f8",
+  "background_color": "#f5f6f8",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

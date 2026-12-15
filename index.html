@@ -1,0 +1,1752 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f5f6f8">
+<title>轻记账 · 项目总账</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="轻记账">
+<script>
+/* 全局错误收集：既用于开发期排查，也让 _preview/shots 下的无头探针
+   能读到 iframe 内的报错。零成本，不影响任何功能。 */
+window.__errs = [];
+window.addEventListener('error', function (e) {
+  window.__errs.push((e.message || '') + ' @' +
+    String(e.filename || '').split('/').pop() + ':' + (e.lineno || ''));
+});
+/* PWA：只在 https 的**浏览器**环境注册 Service Worker。
+   Capacitor（APK）里页面同样跑在 https://localhost，但资源已随包安装，
+   再注册 SW 只会多一层离线缓存 —— 所以延后到 load 之后，确认**没有**
+   Capacitor 桥（window.Capacitor）才注册。
+   file:// 单文件版与本地 http 测试环境（127.0.0.1）依旧自动跳过。 */
+window.addEventListener('load', function () {
+  if (window.Capacitor) return;                 /* APK / 原生容器：不注册 */
+  if (location.protocol !== 'https:') return;   /* 非安全上下文：不注册 */
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('./sw.js').catch(function () {});
+});
+</script>
+</head>
+<body>
+
+<div class="stage">
+<div class="phone">
+
+  <!-- ============ 用户背景图层（仅在有背景图时由 app.js 插入） ============ -->
+
+  <!-- ============ 顶部栏 ============ -->
+  <header class="topbar">
+    <button class="topbar__btn" id="btnMenu" data-i18n-attr="aria-label:返回" aria-label="返回">‹</button>
+    <div class="topbar__title" id="topTitle" data-i18n="总账户">总账户</div>
+    <button class="topbar__btn topbar__btn--gear" id="btnRight" data-i18n-attr="aria-label:更多;title:更多" aria-label="更多" title="更多">⋮</button>
+  </header>
+
+  <!-- ============ 作用域切换条 ============ -->
+  <nav class="scopebar" id="scopeBar">
+    <div class="scopebar__scroll" id="scopeChips"></div>
+  </nav>
+
+  <!-- ============ 页面 1：流水列表 ============ -->
+  <main class="page page--home is-active" id="pageHome">
+
+    <!-- ===== 每日名言 / 经典句子跑马灯（左上角，紧凑单行，非卡片） ===== -->
+    <div class="qbar" id="quoteBar" hidden>
+      <button type="button" class="qbar__btn" id="quoteBarBtn"
+              aria-pressed="false"
+              data-i18n-attr="title:每日名言 · 点击暂停 / 继续"
+              title="每日名言 · 点击暂停 / 继续">
+        <span class="qbar__ico" aria-hidden="true">❝</span>
+        <span class="qbar__viewport" id="quoteViewport">
+          <span class="qbar__track" id="quoteTrack">
+            <span class="qbar__text" id="quoteText"></span>
+          </span>
+        </span>
+        <span class="sr-only" data-i18n="点击暂停或继续滚动">点击暂停或继续滚动</span>
+        <span class="qbar__state" id="quoteState" aria-hidden="true">⏸</span>
+      </button>
+    </div>
+
+    <section class="summary" id="summaryCard">
+      <p class="summary__label" id="summaryMonth" data-i18n="总账结余">总账结余</p>
+      <p class="summary__value" id="summaryBalance">¥ 0.00</p>
+      <div class="summary__row">
+        <div class="summary__item summary__item--out">
+          <span class="summary__key" data-i18n="支出">支出</span>
+          <span class="summary__num summary__num--out" id="sumExpense">¥ 0.00</span>
+        </div>
+        <span class="summary__divider"></span>
+        <div class="summary__item summary__item--in">
+          <span class="summary__key" data-i18n="收入">收入</span>
+          <span class="summary__num summary__num--in" id="sumIncome">¥ 0.00</span>
+        </div>
+        <span class="summary__divider"></span>
+        <div class="summary__item">
+          <span class="summary__key" data-i18n="当月净收支">当月净收支</span>
+          <span class="summary__num" id="summaryMonthNet">¥ 0.00</span>
+        </div>
+      </div>
+      <p class="summary__note" id="summaryNote" hidden></p>
+    </section>
+
+    <!-- 预算状态卡：只读组件，数据全部来自 Budget，不做任何计算/写入 -->
+    <button class="hcard" id="hBudgetCard" data-go="budget">
+      <span class="hcard__ico" id="hBudgetIco">◔</span>
+      <span class="hcard__body">
+        <span class="hcard__title" id="hBudgetTitle" data-i18n="本周预算">本周预算</span>
+        <span class="hcard__sub" id="hBudgetSub">—</span>
+      </span>
+      <span class="hcard__go" id="hBudgetGo">›</span>
+    </button>
+
+    <!-- 搜索 + 高级筛选：范围限定当前月份，副标题里明示 -->
+    <div class="searchbar">
+      <div class="searchbar__row">
+        <input type="search" class="noteinput searchbar__input" id="qInput"
+               data-i18n-attr="placeholder:搜索备注、分类或项目" placeholder="搜索备注、分类或项目"
+               autocomplete="off">
+        <button class="btn-mini searchbar__filter" id="btnFilter">
+          <span data-i18n="筛选">筛选</span><span class="searchbar__badge" id="filterBadge" hidden>0</span>
+        </button>
+        <button class="btn-mini searchbar__filter" id="btnSort">
+          <span data-i18n="排序">排序</span><span class="searchbar__badge" id="sortBadge" hidden>0</span>
+        </button>
+      </div>
+      <div class="searchbar__meta">
+        <span id="searchScope" data-i18n="仅搜索当前月份">仅搜索当前月份</span>
+        <span id="sortNow" hidden></span>
+        <span id="searchCount" hidden></span>
+        <button class="linkbtn linkbtn--sm" id="btnClearFilter" hidden data-i18n="清除筛选">清除筛选</button>
+        <button class="linkbtn linkbtn--sm" id="btnClearSort" hidden data-i18n="清除排序">清除排序</button>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="chips" id="filterChips">
+        <button class="chip is-active" data-filter="all" data-i18n="全部">全部</button>
+        <button class="chip" data-filter="expense" data-i18n="支出">支出</button>
+        <button class="chip" data-filter="income" data-i18n="收入">收入</button>
+      </div>
+      <div class="monthpick">
+        <button class="monthpick__arrow" id="monthPrev" data-i18n-attr="aria-label:上一月" aria-label="上一月">‹</button>
+        <span class="monthpick__label" id="monthLabel">2026年10月</span>
+        <button class="monthpick__arrow" id="monthNext" data-i18n-attr="aria-label:下一月" aria-label="下一月">›</button>
+      </div>
+    </div>
+
+    <div class="list" id="billList"></div>
+
+    <div class="empty" id="homeEmpty" hidden>
+      <div class="empty__icon">🧾</div>
+      <p class="empty__text" data-i18n="这个月还没有记录">这个月还没有记录</p>
+      <p class="empty__hint" data-i18n="点下方「记一笔」开始">点下方「记一笔」开始</p>
+    </div>
+  </main>
+
+  <!-- ============ 页面 2：记一笔 ============ -->
+  <main class="page page--add" id="pageAdd">
+    <div class="seg" id="typeSeg">
+      <button class="seg__btn is-active" data-type="expense" data-i18n="支出">支出</button>
+      <button class="seg__btn" data-type="income" data-i18n="收入">收入</button>
+    </div>
+
+    <div class="amount">
+      <span class="amount__sign" id="amountSign">−</span>
+      <span class="amount__text" id="amountText">0.00</span>
+      <button class="amount__cal" id="btnCal" data-i18n-attr="aria-label:选择日期" aria-label="选择日期">📅</button>
+      <input type="date" id="datePick" class="ghost-date" data-i18n-attr="aria-label:选择日期" aria-label="选择日期">
+    </div>
+
+    <div class="datechips" id="dateChips">
+      <button class="datechip" data-day="0" data-i18n="今天">今天</button>
+      <button class="datechip" data-day="1" data-i18n="昨天">昨天</button>
+      <button class="datechip" data-day="2" data-i18n="前天">前天</button>
+    </div>
+
+    <!-- 归属项目 -->
+    <button class="ownercard" id="ownerCard">
+      <span class="ownercard__ico" id="ownerIco">🏠</span>
+      <span class="ownercard__body">
+        <span class="ownercard__label" data-i18n="记入项目">记入项目</span>
+        <span class="ownercard__name" id="ownerName" data-i18n="日常">日常</span>
+      </span>
+      <span class="ownercard__badge" id="ownerBadge" data-i18n="计入总账">计入总账</span>
+      <span class="ownercard__arrow">›</span>
+    </button>
+
+    <!-- 支付账户（Account 体系）：只在建过账户时出现；不选 = 未关联，绝不擅自指定 -->
+    <button class="ownercard" id="accCard" hidden>
+      <span class="ownercard__ico" id="accIco">👛</span>
+      <span class="ownercard__body">
+        <span class="ownercard__label" data-i18n="支付账户">支付账户</span>
+        <span class="ownercard__name" id="accName" data-i18n="未关联账户">未关联账户</span>
+      </span>
+      <span class="ownercard__arrow">›</span>
+    </button>
+
+    <!-- Wallet 2.0：扣款项目 / 入账项目。独立于 Account，默认「不指定」。
+         文案随收支类型切换（扣款项目 / 入账项目），绝不简写成「账户」。 -->
+    <button class="ownercard" id="walCard">
+      <span class="ownercard__ico" id="walIco">💳</span>
+      <span class="ownercard__body">
+        <span class="ownercard__label" id="walCardLabel" data-i18n="扣款项目">扣款项目</span>
+        <span class="ownercard__name" id="walName" data-i18n="不指定">不指定</span>
+      </span>
+      <span class="ownercard__badge ownercard__badge--off" id="walBadge" data-i18n="钱包余额不变">钱包余额不变</span>
+      <span class="ownercard__arrow">›</span>
+    </button>
+
+    <div class="exclrow" id="exclRow">
+      <div class="exclrow__body">
+        <div class="exclrow__title" data-i18n="本笔不计入总账户">本笔不计入总账户</div>
+        <div class="exclrow__hint" id="exclHint" data-i18n="只在当前项目账本里，不进总账汇总">只在当前项目账本里，不进总账汇总</div>
+      </div>
+      <button class="switch" id="exclSwitch" role="switch" aria-checked="false"><i></i></button>
+    </div>
+
+    <input type="text" class="noteinput" id="noteInput" data-i18n-attr="placeholder:备注（选填）" placeholder="备注（选填）" maxlength="30">
+
+    <section class="cats" id="catGrid"></section>
+
+    <div class="pad">
+      <div class="pad__grid">
+        <button class="pad__key" data-key="7">7</button>
+        <button class="pad__key" data-key="8">8</button>
+        <button class="pad__key" data-key="9">9</button>
+        <button class="pad__key" data-key="4">4</button>
+        <button class="pad__key" data-key="5">5</button>
+        <button class="pad__key" data-key="6">6</button>
+        <button class="pad__key" data-key="1">1</button>
+        <button class="pad__key" data-key="2">2</button>
+        <button class="pad__key" data-key="3">3</button>
+        <button class="pad__key pad__key--fn" data-key="del">⌫</button>
+        <button class="pad__key" data-key="0">0</button>
+        <button class="pad__key" data-key=".">.</button>
+      </div>
+      <button class="pad__save" id="btnSave" data-i18n="保存">保存</button>
+    </div>
+
+    <button class="linkbtn" id="btnDelete" data-i18n="删除这条记录" hidden>删除这条记录</button>
+  </main>
+
+  <!-- ============ 页面 3：统计 ============ -->
+  <main class="page page--stats" id="pageStats">
+    <section class="cards">
+      <div class="stat stat--out">
+        <span class="stat__label" data-i18n="总支出">总支出</span>
+        <strong class="stat__num" id="statExpense">¥ 0.00</strong>
+        <span class="stat__sub" id="statExpenseCnt" data-i18n="{0} 笔">0 笔</span>
+      </div>
+      <div class="stat stat--in">
+        <span class="stat__label" data-i18n="总收入">总收入</span>
+        <strong class="stat__num" id="statIncome">¥ 0.00</strong>
+        <span class="stat__sub" id="statIncomeCnt" data-i18n="{0} 笔">0 笔</span>
+      </div>
+    </section>
+
+    <div class="toolbar toolbar--stats">
+      <div class="monthpick">
+        <button class="monthpick__arrow" id="sPrev" data-i18n-attr="aria-label:上一月" aria-label="上一月">‹</button>
+        <span class="monthpick__label" id="sMonthLabel">2026年10月</span>
+        <button class="monthpick__arrow" id="sNext" data-i18n-attr="aria-label:下一月" aria-label="下一月">›</button>
+      </div>
+      <div class="chips chips--sm" id="statTypeChips">
+        <button class="chip is-active" data-stype="expense" data-i18n="支出">支出</button>
+        <button class="chip" data-stype="income" data-i18n="收入">收入</button>
+      </div>
+    </div>
+
+    <p class="hint" id="statHint" hidden></p>
+
+    <section class="card">
+      <h3 class="card__title" data-i18n="分类占比">分类占比</h3>
+      <div class="chart" id="donutWrap"></div>
+      <ul class="legend" id="donutLegend"></ul>
+    </section>
+
+    <section class="card">
+      <h3 class="card__title" id="barTitle" data-i18n="每日金额">每日金额</h3>
+      <div class="chart chart--bar" id="barWrap"></div>
+    </section>
+
+    <section class="card">
+      <h3 class="card__title" data-i18n="分类排行">分类排行</h3>
+      <ul class="rank" id="rankList"></ul>
+    </section>
+
+    <!-- ============ 消费分析（数据全部来自 analytics.js，UI 不做计算） ============ -->
+
+    <!-- 概览三宫格：环比 / 最高分类 / 最大单笔 -->
+    <section class="cards cards--3" id="anaTop" hidden>
+      <div class="stat stat--ana">
+        <span class="stat__label" data-i18n="本月消费">本月消费</span>
+        <strong class="stat__num" id="anaMomNum">—</strong>
+        <span class="stat__sub" id="anaMomSub">—</span>
+      </div>
+      <div class="stat stat--ana">
+        <span class="stat__label" data-i18n="消费最高">消费最高</span>
+        <strong class="stat__num" id="anaTopCat">—</strong>
+        <span class="stat__sub" id="anaTopCatSub">—</span>
+      </div>
+      <div class="stat stat--ana">
+        <span class="stat__label" data-i18n="最大单笔">最大单笔</span>
+        <strong class="stat__num" id="anaMaxNum">—</strong>
+        <span class="stat__sub" id="anaMaxSub">—</span>
+      </div>
+    </section>
+
+    <!-- 消费洞察 -->
+    <section class="card card--hint" id="anaInsightCard" hidden>
+      <h3 class="card__title" data-i18n="消费洞察">消费洞察</h3>
+      <ul class="insight" id="anaInsights"></ul>
+    </section>
+
+    <!-- 消费异常 -->
+    <section class="card" id="anaAnomalyCard" hidden>
+      <h3 class="card__title" data-i18n="消费异常">消费异常</h3>
+      <ul class="anomaly" id="anaAnomalies"></ul>
+    </section>
+
+    <!-- 消费趋势：时间维度。独立于上方「每日金额」那张当月柱状图 ——
+         两者粒度与语义都不同（那张是当月每日，这是近 N 天 / 近 3 月） -->
+    <section class="card" id="anaTrendCard" hidden>
+      <h3 class="card__title" data-i18n="消费趋势">消费趋势</h3>
+      <div class="trendbar">
+        <div class="trendbar__seg" id="trendSeg" role="group"
+             data-i18n-attr="aria-label:时间范围" aria-label="时间范围">
+          <button class="trendbar__btn is-active" data-tk="last7" aria-pressed="true" data-i18n="最近 7 天">最近 7 天</button>
+          <button class="trendbar__btn" data-tk="last30" aria-pressed="false" data-i18n="最近 30 天">最近 30 天</button>
+          <button class="trendbar__btn" data-tk="last3m" aria-pressed="false" data-i18n="最近 3 个月">最近 3 个月</button>
+        </div>
+        <div class="seg" id="trendSide" role="group"
+             data-i18n-attr="aria-label:收支类型" aria-label="收支类型">
+          <button class="seg__btn is-active" data-ts="expense" data-type="expense" aria-pressed="true" data-i18n="支出">支出</button>
+          <button class="seg__btn" data-ts="income" data-type="income" aria-pressed="false" data-i18n="收入">收入</button>
+        </div>
+      </div>
+      <p class="hint" id="trendRange" hidden></p>
+      <div class="chart" id="trendWrap"></div>
+      <div class="trend__sums" id="trendSums"></div>
+    </section>
+  </main>
+
+
+  <!-- ============ 页面 4：项目 ============ -->
+  <main class="page page--proj" id="pageProj">
+    <div class="toolbar">
+      <span class="section__title" data-i18n="我的项目">我的项目</span>
+      <button class="btn-mini" id="btnNewProject" data-i18n="＋ 新建">＋ 新建</button>
+    </div>
+
+    <p class="hint" data-i18n="每个项目独立记账。点项目可改名称、图标、颜色，以及是否计入总账户。">每个项目独立记账。点项目可改名称、图标、颜色，以及是否计入总账户。</p>
+
+    <div id="projList"></div>
+
+    <!-- 预算入口：不占用底部导航，从项目页进入 -->
+    <section class="card entrycard" id="entryBudget" data-go="budget" role="button" tabindex="0">
+      <div class="entrycard__ico">◔</div>
+      <div class="entrycard__body">
+        <div class="entrycard__title" data-i18n="预算管理">预算管理</div>
+        <div class="entrycard__hint" id="entryBudgetHint" data-i18n="周 · 月 · 年，三层预算与超支提醒">周 · 月 · 年，三层预算与超支提醒</div>
+      </div>
+      <div class="entrycard__arrow">›</div>
+    </section>
+
+    <button class="linkbtn" id="btnReset" data-i18n="重置为模拟数据">重置为模拟数据</button>
+  </main>
+
+  <!-- ============ 页面 6：预算 ============ -->
+  <main class="page page--budget" id="pageBudget">
+    <div class="seg" id="budgetSeg">
+      <button class="seg__btn is-active" data-bp="week" data-i18n="周">周</button>
+      <button class="seg__btn" data-bp="month" data-i18n="月">月</button>
+      <button class="seg__btn" data-bp="year" data-i18n="年">年</button>
+    </div>
+
+    <!-- 核心预算卡 -->
+    <section class="card bcard" id="bcard">
+      <div class="bcard__head">
+        <div class="bcard__label" id="bPeriodLabel" data-i18n="本周预算">本周预算</div>
+        <div class="bcard__range" id="bPeriodRange">—</div>
+      </div>
+      <div class="bcard__nums">
+        <span class="bcard__spent" id="bSpent">¥ 0.00</span>
+        <span class="bcard__sep">/</span>
+        <span class="bcard__budget" id="bBudget" data-i18n="未设置">未设置</span>
+      </div>
+      <div class="bbar" id="bBarWrap">
+        <i class="bbar__fill" id="bBarFill" style="width:0%"></i>
+      </div>
+      <div class="bcard__foot">
+        <span class="bcard__left" id="bRemain">—</span>
+        <span class="bstat" id="bStatus">
+          <span class="bstat__ico">✓</span><span class="bstat__txt" data-i18n="正常">正常</span>
+        </span>
+      </div>
+
+      <!-- 今日建议 + 消费速度 -->
+      <div class="badvice" id="bAdvice">
+        <div class="badvice__row">
+          <span class="badvice__key" id="bDailyKey" data-i18n="今日建议">今日建议</span>
+          <span class="badvice__val" id="bDaily">—</span>
+        </div>
+        <div class="badvice__note" id="bDailyNote"></div>
+        <div class="badvice__rate" id="bRate" hidden>
+          <span class="bstat__ico" id="bRateIco">✓</span>
+          <span id="bRateTxt" data-i18n="消费节奏正常">消费节奏正常</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 分类预算 -->
+    <section class="card">
+      <h3 class="card__title" data-i18n="分类预算">分类预算</h3>
+      <ul class="bcat" id="bCatList"></ul>
+    </section>
+
+    <!-- 复盘入口：核心提醒逻辑已就绪，交互后续单独设计 -->
+    <section class="card card--hint breview" id="bReviewCard" hidden>
+      <h3 class="card__title" data-i18n="消费复盘">消费复盘</h3>
+      <div class="breview__body" id="bReviewBody"></div>
+    </section>
+
+    <button class="btn-mini bsetup" id="btnBudgetSet" data-i18n="设置预算">设置预算</button>
+  </main>
+
+  <!-- ============ 页面 5：总账 ============ -->
+  <main class="page page--total" id="pageTotal">
+    <section class="totalcard">
+      <div class="totalcard__top">
+        <p class="totalcard__label" data-i18n="总账结余">总账结余</p>
+        <div class="monthpick monthpick--dark">
+          <button class="monthpick__arrow" id="tPrev" data-i18n-attr="aria-label:上一月" aria-label="上一月">‹</button>
+          <span class="monthpick__label" id="tMonthLabel">2026年10月</span>
+          <button class="monthpick__arrow" id="tNext" data-i18n-attr="aria-label:下一月" aria-label="下一月">›</button>
+        </div>
+      </div>
+      <p class="totalcard__value" id="tBalance">¥ 0.00</p>
+      <div class="totalcard__meta">
+        <!-- 只给标签词单独包 data-i18n，数值由 renderTotal 每次重写。
+             不要用 data-i18n-html —— 它会用 innerHTML 重建子节点，
+             把 #tOut / #tIn / #tCnt 冲回初始值。 -->
+        <span><span data-i18n="支出">支出</span> <b id="tOut">¥ 0</b></span>
+        <span class="totalcard__dot"></span>
+        <span><span data-i18n="收入">收入</span> <b id="tIn">¥ 0</b></span>
+        <span class="totalcard__dot"></span>
+        <span><b id="tCnt">0</b> <span data-i18n="笔">笔</span></span>
+        <span class="totalcard__dot"></span>
+        <span><span data-i18n="当月净收支">当月净收支</span> <b id="tMonthNet">¥ 0</b></span>
+      </div>
+      <p class="totalcard__note" id="tNote"></p>
+    </section>
+
+    <div class="cards">
+      <div class="stat stat--out">
+        <span class="stat__label" data-i18n="日均支出">日均支出</span>
+        <strong class="stat__num" id="tAvg">¥ 0.00</strong>
+        <span class="stat__sub" id="tAvgSub">—</span>
+      </div>
+      <div class="stat stat--in">
+        <span class="stat__label" data-i18n="当月净收支率">当月净收支率</span>
+        <strong class="stat__num" id="tRate">0%</strong>
+        <span class="stat__sub" id="tRateSub" data-i18n="收入 − 支出">收入 − 支出</span>
+      </div>
+    </div>
+
+    <section class="card">
+      <h3 class="card__title" data-i18n="谁在往总账里算">谁在往总账里算</h3>
+      <ul class="feedin" id="feedinList"></ul>
+    </section>
+
+    <section class="card">
+      <h3 class="card__title" data-i18n="各项目对总账的贡献">各项目对总账的贡献</h3>
+      <ul class="rank" id="contribList"></ul>
+    </section>
+
+    <section class="card">
+      <h3 class="card__title" id="tBarTitle" data-i18n="每日支出">每日支出</h3>
+      <div class="chart chart--bar" id="tBarWrap"></div>
+    </section>
+
+    <section class="card">
+      <h3 class="card__title" id="tTrendTitle" data-i18n="月净收支趋势">月净收支趋势<span data-i18n="　横轴为月份" style="font-weight:400;color:var(--sub);font-size:12px">　横轴为月份</span></h3>
+      <div class="chart chart--bar" id="tTrendWrap"></div>
+    </section>
+
+    <section class="card card--hint">
+      <h3 class="card__title" data-i18n="总账户的算法">总账户的算法</h3>
+      <ul class="rulelist">
+        <li data-i18n-html="总账户 = 所有<b>开启了「计入总账」</b>的项目账目，自动汇总">总账户 = 所有<b>开启了「计入总账」</b>的项目账目，自动汇总</li>
+        <li data-i18n-html="关闭某个项目的「计入总账」，它的进出账就<b>不会</b>进总账户">关闭某个项目的「计入总账」，它的进出账就<b>不会</b>进总账户</li>
+        <li data-i18n="单笔也能临时排除：在记一笔页开「本笔不计入总账」">单笔也能临时排除：在记一笔页开「本笔不计入总账」</li>
+        <li data-i18n="项目里每一笔都独立记账，互不干扰；总账只是它们的一个视图">项目里每一笔都独立记账，互不干扰；总账只是它们的一个视图</li>
+      </ul>
+    </section>
+  </main>
+
+  <!-- ============ 页面 7：存钱计划（从右上角 ⋮ 菜单进入） ============ -->
+  <main class="page page--savings" id="pageSavings">
+    <div id="svList"></div>
+    <button class="btn-mini svadd" id="btnSvAdd" data-i18n="＋ 添加计划">＋ 添加计划</button>
+  </main>
+
+  <!-- ============ 页面 10：我的钱包（多账户资产） ============ -->
+  <main class="page page--wallet" id="pageWallet">
+    <!-- 汇总三数：全部由 wallet.js 的纯函数现算，UI 不自带第二套算法 -->
+    <section class="wcard" id="wSumCard">
+      <p class="wcard__label" data-i18n="净资产">净资产</p>
+      <p class="wcard__value" id="wNet">¥ 0.00</p>
+      <div class="wcard__meta">
+        <span><span data-i18n="资产总额">资产总额</span> <b id="wAsset">¥ 0.00</b></span>
+        <span class="wcard__dot"></span>
+        <span><span data-i18n="负债总额">负债总额</span> <b id="wDebt">¥ 0.00</b></span>
+      </div>
+      <p class="wcard__note" data-i18n="净资产 = 资产总额 − 负债总额，全部按实时流水重算">净资产 = 资产总额 − 负债总额，全部按实时流水重算</p>
+    </section>
+
+    <!-- 四个资金操作入口 -->
+    <div class="wacts" id="wActs">
+      <button class="wact" data-wact="income">
+        <span class="wact__ico" aria-hidden="true">＋</span>
+        <span class="wact__txt" data-i18n="记收入">记收入</span>
+      </button>
+      <button class="wact" data-wact="expense">
+        <span class="wact__ico" aria-hidden="true">－</span>
+        <span class="wact__txt" data-i18n="记支出">记支出</span>
+      </button>
+      <button class="wact" data-wact="transfer">
+        <span class="wact__ico" aria-hidden="true">⇄</span>
+        <span class="wact__txt" data-i18n="账户互转">账户互转</span>
+      </button>
+      <button class="wact" data-wact="repay">
+        <span class="wact__ico" aria-hidden="true">↩</span>
+        <span class="wact__txt" data-i18n="白条还款">白条还款</span>
+      </button>
+    </div>
+
+    <div class="toolbar">
+      <span class="section__title" data-i18n="我的账户">我的账户</span>
+      <button class="btn-mini" id="btnWalletAdd" data-i18n="＋ 新建账户">＋ 新建账户</button>
+    </div>
+
+    <div id="wAccList"></div>
+
+    <div class="empty" id="wEmpty" hidden>
+      <div class="empty__icon">👛</div>
+      <p class="empty__text" data-i18n="还没有任何账户">还没有任何账户</p>
+      <p class="empty__hint" data-i18n="先建一个账户，记的每一笔钱就有了归属">先建一个账户，记的每一笔钱就有了归属</p>
+    </div>
+
+    <p class="hint" id="wHint" data-i18n="余额 = 初始余额 + 全部关联流水，实时计算；停用账户仍计入汇总，只是不再接受新流水。">余额 = 初始余额 + 全部关联流水，实时计算；停用账户仍计入汇总，只是不再接受新流水。</p>
+  </main>
+
+  <!-- ============ 页面 11：真实资产钱包 Wallet 2.0 ============ -->
+  <!-- 与上面的 Account「我的钱包」彻底分离：这里记录"我现在实际有多少钱"。 -->
+  <main class="page page--wallet2" id="pageWallet2">
+    <!-- 首次引导（一次性，用户点「知道了」后不再出现） -->
+    <section class="w2-intro" id="w2Intro" hidden>
+      <div class="w2-intro__ico">💳</div>
+      <h3 class="w2-intro__title" data-i18n="你的钱包">你的钱包</h3>
+      <p class="w2-intro__text" data-i18n="这里记录你真实拥有的钱。日常记账不会自动改变钱包余额，只有明确选择扣款 / 入账项目时才会同步。">这里记录你真实拥有的钱。日常记账不会自动改变钱包余额，只有明确选择扣款 / 入账项目时才会同步。</p>
+      <button class="btn-mini" id="w2IntroOk" data-i18n="知道了">知道了</button>
+    </section>
+
+    <!-- 总资产卡 -->
+    <section class="w2-sum" id="w2Sum">
+      <p class="w2-sum__label" data-i18n="我的钱包">我的钱包</p>
+      <p class="w2-sum__value" id="w2Total">¥ 0.00</p>
+      <p class="w2-sum__meta" data-i18n="当前总资产">当前总资产</p>
+      <p class="w2-sum__note" data-i18n="总资产 = 所有启用钱包余额之和，不含预算与存钱计划">总资产 = 所有启用钱包余额之和，不含预算与存钱计划</p>
+    </section>
+
+    <details class="w2-purpose" id="w2Ledger">
+      <summary><span id="w2LedgerLabel" data-i18n="总账结余">总账结余</span> <strong id="w2LedgerTotal">••••</strong></summary>
+      <div class="w2-ledger__detail" id="w2LedgerParts"></div>
+    </details>
+
+    <!-- Phase4 资金用途分类：按用途查看余额（由 renderWallet2 填充） -->
+    <section class="w2-purpose" id="w2Purpose" hidden>
+      <p class="w2-purpose__title" data-i18n="按用途查看余额">按用途查看余额</p>
+      <div id="w2PurposeList"></div>
+    </section>
+
+    <!-- 四个资金操作入口 -->
+    <div class="w2-acts" id="w2Acts">
+      <button class="w2-act" data-w2act="transfer"><span class="w2-act__ico">⇄</span><span class="w2-act__txt" data-i18n="钱包转账">钱包转账</span></button>
+      <button class="w2-act" data-w2act="adjust"><span class="w2-act__ico">🎯</span><span class="w2-act__txt" data-i18n="调整余额">调整余额</span></button>
+    </div>
+
+    <div class="toolbar">
+      <span class="section__title" data-i18n="钱包分类">钱包分类</span>
+      <button class="btn-mini" id="w2AddBtn" data-i18n="＋ 添加钱包">＋ 添加钱包</button>
+    </div>
+
+    <div id="w2List"></div>
+
+    <!-- 空状态 -->
+    <div class="empty" id="w2Empty" hidden>
+      <div class="empty__icon">👛</div>
+      <p class="empty__text" data-i18n="还没有钱包">还没有钱包</p>
+      <p class="empty__hint" data-i18n="添加你的第一个钱包，管理微信、支付宝和银行卡余额">添加你的第一个钱包，管理微信、支付宝和银行卡余额</p>
+      <button class="btn-mini" id="w2EmptyAdd" data-i18n="＋ 添加钱包">＋ 添加钱包</button>
+    </div>
+
+    <p class="hint" id="w2Hint" data-i18n="余额 = 初始余额 + 记账联动 + 钱包转账 + 余额调整，实时计算。停用钱包不计入总资产。">余额 = 初始余额 + 记账联动 + 钱包转账 + 余额调整，实时计算。停用钱包不计入总资产。</p>
+  </main>
+
+  <!-- ============ 页面 8：AI 助手（从右上角 ⋮ 菜单进入） ============ -->
+  <!-- ⚠️ 不能带 hidden 属性：css 有 [hidden]{display:none!important}，会压过 .page.is-active{display:block}，
+       导致 go('ai') 只切 class 却永远显示不出来。其它 .page 都没有 hidden。 -->
+  <main class="page page--ai" id="pageAi">
+    <div class="aipage">
+
+      <!-- ===== 总览（始终可见：未授权时也能看到自身状态） ===== -->
+      <section class="aicard" id="aiOverview">
+        <h4 class="aicard__title" data-i18n="总览">总览</h4>
+        <div class="aiov">
+          <div class="aiov__row"><span data-i18n="运行模式">运行模式</span><b id="aiOvMode">—</b></div>
+          <div class="aiov__row"><span data-i18n="授权状态">授权状态</span><b id="aiOvConsent">—</b></div>
+          <div class="aiov__row"><span data-i18n="功能可用性">功能可用性</span><b id="aiOvAvail">—</b></div>
+        </div>
+      </section>
+
+      <!-- ===== 模型与连接（真实模型接口：电脑端可用；未「测试连接」成功前，对话仍走 Mock） =====
+           安全：默认密钥只进内存、绝不落盘；仅当用户勾选「记住密钥」才写入本机存储
+           （ledger_v2_ai_key，不进备份、清除数据连它一起清）。默认只放行本机回环与局域网地址。 -->
+      <section class="aicard" id="aiConnCard">
+        <h4 class="aicard__title" data-i18n="模型与连接">模型与连接</h4>
+        <!-- 顶部状态说明：密钥状态（有密钥 / 配置在但缺密钥 / 未配置）。绝不显示密钥内容或长度。 -->
+        <p class="field__hint" id="aiConnKeyBanner" hidden></p>
+        <!-- file:// 打开时跨域请求必被浏览器拦截，这里直接给出可执行的替代地址 -->
+        <p class="field__hint aiov__warn" id="aiConnFileWarn" hidden data-i18n="当前以本地文件（file://）方式打开，跨域请求会被浏览器拦截，请用 http://127.0.0.1:8080/ 打开本页"></p>
+        <div class="aiov">
+          <div class="aiov__row"><span data-i18n="当前模式">当前模式</span><b id="aiConnMode">—</b></div>
+          <div class="aiov__row"><span data-i18n="服务连接">服务连接</span><b id="aiConnState" class="aiov__warn">—</b></div>
+          <div class="aiov__row"><span data-i18n="模型名称">模型名称</span><b id="aiConnModel">—</b></div>
+          <div class="aiov__row"><span data-i18n="后端地址">后端地址</span><b id="aiConnBase">—</b></div>
+          <div class="aiov__row"><span data-i18n="API 密钥">API 密钥</span><b id="aiConnKeyState" class="aiov__warn">—</b></div>
+        </div>
+
+        <div class="aiform">
+          <div class="aifield">
+            <span class="aifield__label" data-i18n="服务地址（OpenAI 兼容）">服务地址（OpenAI 兼容）</span>
+            <input class="noteinput" id="aiConnBaseInput" type="url" autocomplete="off" spellcheck="false"
+              data-i18n-attr="placeholder:例如本机 Ollama 的服务地址"
+              placeholder="例如本机 Ollama 的服务地址">
+          </div>
+          <div class="aifield">
+            <span class="aifield__label" data-i18n="模型名称">模型名称</span>
+            <input class="noteinput" id="aiConnModelInput" type="text" autocomplete="off" spellcheck="false"
+              data-i18n-attr="placeholder:例如本机模型名"
+              placeholder="例如本机模型名">
+          </div>
+          <div class="aifield">
+            <span class="aifield__label" data-i18n="API 密钥（可选，仅本次会话）">API 密钥（可选，仅本次会话）</span>
+            <input class="noteinput" id="aiConnKeyInput" type="password" autocomplete="new-password" spellcheck="false"
+              data-i18n-attr="placeholder:本地模型可留空"
+              placeholder="本地模型可留空">
+          </div>
+          <label class="aiopt"><span data-i18n="记住密钥（仅存本机）">记住密钥（仅存本机）</span><input type="checkbox" id="aiConnRememberKey" data-i18n-attr="aria-label:记住密钥（仅存本机）" aria-label="记住密钥（仅存本机）"></label>
+          <div class="aifield">
+            <span class="aifield__label" data-i18n="请求超时（毫秒）">请求超时（毫秒）</span>
+            <input class="noteinput" id="aiConnTimeoutInput" type="number" inputmode="numeric" min="1000" max="60000" step="1000">
+          </div>
+          <label class="aiopt"><span data-i18n="允许连接云端地址">允许连接云端地址</span><input type="checkbox" id="aiConnAllowCloud" data-i18n-attr="aria-label:允许连接云端地址" aria-label="允许连接云端地址"></label>
+          <p class="field__hint" data-i18n="本地示例：地址 http://127.0.0.1:11434/v1，模型 qwen2.5:7b（按你的服务实际填写）。">本地示例：地址 http://127.0.0.1:11434/v1，模型 qwen2.5:7b（按你的服务实际填写）。</p>
+          <div class="setrow setrow--btns">
+            <button class="setbtn setbtn--primary" id="btnAiConnSave" data-i18n="保存配置">保存配置</button>
+            <button class="setbtn" id="btnAiConnTest" data-i18n="测试连接">测试连接</button>
+            <button class="setbtn" id="btnAiConnClear" data-i18n="清除密钥">清除密钥</button>
+          </div>
+          <p class="field__hint" data-i18n="未勾选时密钥仅存内存，刷新即清；勾选后仅保存在本机存储（不含在备份内，「清除所有数据」会一并删除）。任何情况下都不写入日志或安装包。">未勾选时密钥仅存内存，刷新即清；勾选后仅保存在本机存储（不含在备份内，「清除所有数据」会一并删除）。任何情况下都不写入日志或安装包。</p>
+          <div class="aiout" id="aiConnOut" hidden></div>
+        </div>
+      </section>
+
+      <!-- ===== 已授权内容：功能测试 + 调试日志 ===== -->
+      <div class="aiwrap" id="aiWrap">
+        <div class="ailoading" id="aiLoading" hidden data-i18n="加载中…">加载中…</div>
+
+        <h4 class="aicard__title" data-i18n="功能测试">功能测试</h4>
+        <div class="seg aiseg" id="aiSeg">
+          <button class="seg__btn is-active" data-ai="analyze" data-i18n="消费分析">消费分析</button>
+          <button class="seg__btn" data-ai="chat" data-i18n="AI 对话">AI 对话</button>
+          <button class="seg__btn" data-ai="bookkeep" data-i18n="智能记账">智能记账</button>
+          <button class="seg__btn" data-ai="budget" data-i18n="预算查看">预算查看</button>
+        </div>
+
+        <!-- 消费分析 -->
+        <section class="aipanel" id="aiPanelAnalyze">
+          <p class="field__hint" data-i18n="基于本月汇总数据，AI 给出消费洞察与建议。">基于本月汇总数据，AI 给出消费洞察与建议。</p>
+          <button class="setbtn setbtn--primary" id="btnAiAnalyze" data-i18n="生成分析">生成分析</button>
+          <div class="aiout" id="aiAnalyzeOut" hidden></div>
+        </section>
+
+        <!-- AI 对话 -->
+        <section class="aipanel" id="aiPanelChat" hidden>
+          <div class="aichat" id="aiChatLog"></div>
+          <div class="aichat__input">
+            <textarea class="noteinput" id="aiChatInput" rows="2"
+              data-i18n-attr="placeholder:问点什么，例如：这个月餐饮花太多怎么办？"
+              placeholder="问点什么，例如：这个月餐饮花太多怎么办？"></textarea>
+            <button class="setbtn setbtn--primary" id="btnAiSend" data-i18n="发送">发送</button>
+          </div>
+        </section>
+
+        <!-- 智能记账 -->
+        <section class="aipanel" id="aiPanelBookkeep" hidden>
+          <p class="field__hint" data-i18n="描述一笔消费，AI 生成待确认草稿，确认后才写入账本。">描述一笔消费，AI 生成待确认草稿，确认后才写入账本。</p>
+          <div class="aichat__input">
+            <textarea class="noteinput" id="aiBkInput" rows="2"
+              data-i18n-attr="placeholder:例如：今天午饭 25 元"
+              placeholder="例如：今天午饭 25 元"></textarea>
+            <button class="setbtn setbtn--primary" id="btnAiBookkeep" data-i18n="生成草稿">生成草稿</button>
+          </div>
+          <div class="aiout" id="aiBkOut" hidden></div>
+        </section>
+
+        <!-- 预算查看：复用现有预算模块的计算结果，不发送任何数据 -->
+        <section class="aipanel" id="aiPanelBudget" hidden>
+          <p class="field__hint" data-i18n="使用现有预算模块的计算结果，不发送任何数据。">使用现有预算模块的计算结果，不发送任何数据。</p>
+          <button class="setbtn setbtn--primary" id="btnAiBudget" data-i18n="查看预算">查看预算</button>
+          <div class="aiout" id="aiBudgetOut" hidden></div>
+        </section>
+
+        <!-- 调试日志：只记任务 / 耗时 / 结果码（不含密钥与账本明细） -->
+        <section class="aicard" id="aiLogCard">
+          <h4 class="aicard__title" data-i18n="调试日志">调试日志</h4>
+          <p class="field__hint" data-i18n="只记录任务、耗时与结果码，不含密钥与账本明细。">只记录任务、耗时与结果码，不含密钥与账本明细。</p>
+          <div class="setrow setrow--btns">
+            <button class="setbtn" id="btnAiLogRefresh" data-i18n="刷新">刷新</button>
+            <button class="setbtn" id="btnAiLogClear" data-i18n="清空">清空</button>
+          </div>
+          <div class="ailog" id="aiLogList"></div>
+        </section>
+      </div>
+
+      <!-- 未授权态 -->
+      <section class="aistate aistate--locked" id="aiLocked" hidden>
+        <span class="aistate__ico">🔒</span>
+        <p data-i18n="AI 功能需要授权后启用">AI 功能需要授权后启用</p>
+        <button class="setbtn" id="btnAiGoAuth" data-i18n="去设置授权">去设置授权</button>
+      </section>
+
+      <!-- ===== 隐私与权限（始终可见） ===== -->
+      <section class="aicard" id="aiPrivacyCard">
+        <h4 class="aicard__title" data-i18n="隐私与权限">隐私与权限</h4>
+        <div class="aiov">
+          <div class="aiov__row"><span data-i18n="授权状态">授权状态</span><b id="aiPrivConsent">—</b></div>
+          <div class="aiov__row"><span data-i18n="数据使用范围">数据使用范围</span><b data-i18n="仅发送汇总数据">仅发送汇总数据</b></div>
+        </div>
+        <div class="setrow setrow--btns">
+          <button class="setbtn" id="btnAiPrivacy2" data-i18n="查看隐私说明">查看隐私说明</button>
+          <button class="setbtn" id="btnAiGoSettings" data-i18n="前往设置授权">前往设置授权</button>
+        </div>
+      </section>
+
+      <!-- ===== 高级设置（只读占位：不实现没有实际功能的假开关） ===== -->
+      <section class="aicard" id="aiAdvCard">
+        <h4 class="aicard__title" data-i18n="高级设置">高级设置</h4>
+        <div class="aiov">
+          <div class="aiov__row"><span data-i18n="运行模式">运行模式</span><b id="aiAdvMode">—</b></div>
+          <div class="aiov__row"><span data-i18n="请求超时">请求超时</span><b id="aiAdvTimeout">—</b></div>
+          <div class="aiov__row"><span data-i18n="失败重试">失败重试</span><b id="aiAdvRetry">—</b></div>
+          <div class="aiov__row"><span data-i18n="后端地址">后端地址</span><b id="aiAdvBase">—</b></div>
+        </div>
+        <p class="field__hint" data-i18n="占位信息，接入真实模型后开放。">占位信息，接入真实模型后开放。</p>
+      </section>
+    </div>
+  </main>
+
+  <!-- ============ 页面 9：设置（2026-10-16 由侧滑抽屉迁入 .page 体系，内容原样搬运） ============ -->
+  <main class="page page--settings" id="pageSettings">
+    <!-- ===== 分组 1：外观与主题 ===== -->
+    <section class="setgroup" id="grpAppearance">
+      <h4 class="setgroup__title setgroup__title--major" data-i18n="外观与主题">外观与主题</h4>
+
+      <!-- 外观模式：浅色 / 深色 / 跟随系统 -->
+      <div class="subset">
+        <h5 class="setgroup__title" data-i18n="外观模式">外观模式</h5>
+        <div class="seg" id="modeSeg">
+        <button class="seg__btn" data-tmode="light"  data-i18n="浅色">浅色</button>
+        <button class="seg__btn" data-tmode="dark"   data-i18n="深色">深色</button>
+        <button class="seg__btn" data-tmode="auto"   data-i18n="跟随系统">跟随系统</button>
+      </div>
+      </div>
+
+      <!-- 主题预设 -->
+      <div class="subset">
+        <h5 class="setgroup__title" data-i18n="主题">主题</h5>
+        <div class="presetgrid" id="presetGrid"></div>
+      </div>
+
+      <!-- 自定义背景图 -->
+      <div class="subset">
+        <h5 class="setgroup__title" data-i18n="自定义背景">自定义背景</h5>
+        <div class="bgpick">
+        <div class="bgthumb" id="bgThumb">🖼</div>
+        <div class="bgpick__body">
+          <div class="bgpick__row">
+            <button class="setbtn setbtn--primary" id="btnPickBg" data-i18n="选择图片">选择图片</button>
+            <button class="setbtn" id="btnClearBg" data-i18n="移除背景">移除背景</button>
+          </div>
+          <p class="bgpick__meta" id="bgMeta"
+             data-i18n="支持 PNG / JPG / JPEG / WEBP，自动压缩到最长边 1920px">支持 PNG / JPG / JPEG / WEBP，自动压缩到最长边 1920px</p>
+        </div>
+      </div>
+        <input type="file" id="fileBg" accept="image/png,image/jpeg,image/webp" hidden>
+      </div>
+
+      <!-- 微调 -->
+      <div class="subset">
+        <h5 class="setgroup__title" data-i18n="手动">手动</h5>
+
+      <div class="slider">
+        <div class="slider__head">
+          <span class="slider__label" data-i18n="背景模糊">背景模糊</span>
+          <span class="slider__value"><b id="valBlur">0</b> px</span>
+        </div>
+        <input type="range" id="rngBlur" min="0" max="30" step="1" value="0"
+               data-i18n-attr="aria-label:背景模糊">
+      </div>
+
+      <div class="slider">
+        <div class="slider__head">
+          <span class="slider__label" data-i18n="遮罩浓度">遮罩浓度</span>
+          <span class="slider__value">
+            <span id="ovAuto" data-i18n="智能适配">智能适配</span>
+            <b id="valOverlay">0</b>
+          </span>
+        </div>
+        <input type="range" id="rngOverlay" min="0" max="100" step="1" value="0"
+               data-i18n-attr="aria-label:遮罩浓度">
+      </div>
+
+      <div class="slider">
+        <div class="slider__head">
+          <span class="slider__label" data-i18n="玻璃透明度">玻璃透明度</span>
+          <span class="slider__value"><b id="valGlassO">66</b>%</span>
+        </div>
+        <input type="range" id="rngGlassO" min="20" max="90" step="1" value="66"
+               data-i18n-attr="aria-label:玻璃透明度">
+      </div>
+
+      <div class="slider">
+        <div class="slider__head">
+          <span class="slider__label" data-i18n="玻璃强度">玻璃强度</span>
+          <span class="slider__value"><b id="valGlassS" data-i18n="标准">标准</b></span>
+        </div>
+        <input type="range" id="rngGlassS" min="0" max="100" step="1" value="50"
+               data-i18n-attr="aria-label:玻璃强度">
+      </div>
+      </div>
+
+      <!-- 恢复默认外观：只重置外观 / 主题，绝不动账本、AI、桌宠与语言 -->
+      <div class="subset">
+        <div class="setrow setrow--btns">
+          <button class="setbtn" id="btnThemeReset" data-i18n="恢复默认外观">恢复默认外观</button>
+        </div>
+        <p class="field__hint" data-i18n="只恢复外观与主题设置，不会清空账本数据。">只恢复外观与主题设置，不会清空账本数据。</p>
+      </div>
+    </section>
+
+    <!-- ===== 分组 2：桌宠与角色（阶段 B 新增；与授权相互独立：关闭宠物 ≠ 撤回授权） ===== -->
+    <section class="setgroup" id="grpPet">
+      <h4 class="setgroup__title setgroup__title--major" data-i18n="桌宠与角色">桌宠与角色</h4>
+
+      <div class="subset">
+        <h5 class="setgroup__title" data-i18n="AI 宠物">AI 宠物</h5>
+        <p class="field__hint" data-i18n="在主要页面显示悬浮 AI 宠物，关闭不等于撤回授权。">在主要页面显示悬浮 AI 宠物，关闭不等于撤回授权。</p>
+        <label class="petopt">
+          <span data-i18n="显示 AI 宠物">显示 AI 宠物</span>
+          <input type="checkbox" id="petToggle" data-i18n-attr="aria-label:显示 AI 宠物" aria-label="显示 AI 宠物">
+        </label>
+        <label class="petopt">
+          <span data-i18n="减弱动画">减弱动画</span>
+          <input type="checkbox" id="petReduced" data-i18n-attr="aria-label:减弱动画" aria-label="减弱动画">
+        </label>
+      </div>
+
+      <div class="subset">
+        <h5 class="setgroup__title" data-i18n="宠物形象">宠物形象</h5>
+        <p class="field__hint" data-i18n="点击预览角色，确认后才生效。">点击预览角色，确认后才生效。</p>
+        <div class="petchars" id="petCharList" role="radiogroup" aria-label="宠物形象" data-i18n-attr="aria-label:宠物形象"></div>
+        <div class="setrow setrow--btns">
+          <button class="setbtn setbtn--primary" id="btnPetCharConfirm" data-i18n="确认使用">确认使用</button>
+          <button class="setbtn" id="btnPetCharReset" data-i18n="恢复默认角色">恢复默认角色</button>
+        </div>
+        <div class="setrow setrow--btns">
+          <button class="setbtn" id="btnPetUpload" type="button" data-i18n="上传自定义形象">上传自定义形象</button>
+          <input type="file" id="petUploadInput" accept="image/*" hidden>
+        </div>
+        <p class="field__hint" data-i18n="选择一张图片作为桌宠形象（建议正方形，会缩放存储以节省空间）。">选择一张图片作为桌宠形象（建议正方形，会缩放存储以节省空间）。</p>
+      </div>
+
+      <div class="subset">
+        <h5 class="setgroup__title" data-i18n="显示模式">显示模式</h5>
+        <p class="field__hint" data-i18n="选择桌宠外观：经典透明悬浮，或玻璃质感。">选择桌宠外观：经典透明悬浮，或玻璃质感。</p>
+        <div class="petchars" id="petModeList" role="radiogroup" aria-label="显示模式" data-i18n-attr="aria-label:显示模式"></div>
+      </div>
+    </section>
+
+    <!-- ===== 分组 3：AI 与隐私（授权状态机入口，阶段 1.5 落地；纯本地，不涉及真实网络） ===== -->
+    <section class="setgroup" id="grpAi">
+      <h4 class="setgroup__title setgroup__title--major" data-i18n="AI 与隐私">AI 与隐私</h4>
+      <p class="field__hint"><span data-i18n="AI 状态">AI 状态</span>：<b id="aiStatus" data-i18n="未启用">未启用</b></p>
+      <div class="setrow setrow--btns">
+        <button class="setbtn" id="btnAiNotice" data-i18n="查看隐私说明">查看隐私说明</button>
+        <button class="setbtn setbtn--danger" id="btnAiRevoke" data-i18n="关闭 AI / 撤回同意" hidden>关闭 AI / 撤回同意</button>
+      </div>
+      <p class="field__hint" id="aiHint" data-i18n="启用 AI 后可获得消费分析与智能记账，数据按隐私说明发送。">启用 AI 后可获得消费分析与智能记账，数据按隐私说明发送。</p>
+
+      <!-- 连接配置入口：只做导航，不在设置里复制第二份地址 / 模型 / 密钥状态 -->
+      <div class="subset">
+        <h5 class="setgroup__title" data-i18n="模型与连接">模型与连接</h5>
+        <div class="setrow setrow--btns">
+          <button class="setbtn" id="btnAiConnGo" type="button" data-i18n="模型与连接设置">模型与连接设置</button>
+        </div>
+        <p class="field__hint" data-i18n="服务地址、模型与密钥在 AI 助手页管理。">服务地址、模型与密钥在 AI 助手页管理。</p>
+      </div>
+    </section>
+
+    <!-- ===== 分组 4：语言与通用设置 ===== -->
+    <section class="setgroup" id="grpLang">
+      <h4 class="setgroup__title setgroup__title--major" data-i18n="语言与通用设置">语言与通用设置</h4>
+      <div class="subset">
+        <h5 class="setgroup__title" data-i18n="语言">语言</h5>
+        <div class="langseg" id="langSeg"></div>
+      </div>
+    </section>
+
+    <!-- ===== 分组 5：数据与备份 ===== -->
+    <section class="setgroup" id="grpData">
+      <h4 class="setgroup__title setgroup__title--major" data-i18n="数据与备份">数据与备份</h4>
+      <p class="field__hint" data-i18n="导出全部数据为 JSON，可用于备份或换设备。">导出全部数据为 JSON，可用于备份或换设备。</p>
+      <div class="setrow setrow--btns">
+        <button class="setbtn" id="btnExport" data-i18n="导出全部数据">导出全部数据</button>
+        <button class="setbtn" id="btnImport" data-i18n="从备份恢复">从备份恢复</button>
+      </div>
+      <p class="field__hint" id="bkMeta" hidden></p>
+      <input type="file" id="fileBackup" accept="application/json,.json" hidden>
+    </section>
+
+    <!-- ===== 分组 5.5：钱包安全（Wallet PIN） ===== -->
+    <section class="setgroup" id="grpWalletSec">
+      <h4 class="setgroup__title setgroup__title--major" data-i18n="钱包安全">钱包安全</h4>
+      <p class="field__hint" id="wlkSecHint" data-i18n="钱包与账户页需要 6 位数字密码才能查看金额与明细。">钱包与账户页需要 6 位数字密码才能查看金额与明细。</p>
+      <div class="setrow setrow--btns">
+        <button class="setbtn" id="btnPinChange" data-i18n="修改密码">修改密码</button>
+        <button class="setbtn" id="btnPinReset" data-i18n="重置密码">重置密码</button>
+      </div>
+      <div class="setrow setrow--btns">
+        <button class="setbtn" id="btnPinLockNow" data-i18n="立即锁定">立即锁定</button>
+      </div>
+    </section>
+
+    <!-- ===== 分组 6：危险操作（单独成组、用红色分隔线拉开距离，避免误触） ===== -->
+    <section class="setgroup setgroup--danger" id="grpDanger">
+      <h4 class="setgroup__title setgroup__title--major setgroup__title--danger" data-i18n="危险操作">危险操作</h4>
+      <p class="field__hint" data-i18n="清除后无法恢复，建议先导出备份。">清除后无法恢复，建议先导出备份。</p>
+      <button class="setbtn setbtn--wipe" id="btnWipeAll" data-i18n="清除所有数据">清除所有数据</button>
+    </section>
+  </main>
+
+  <!-- ============ 底部导航 ============ -->
+  <!-- 平板风格堆叠式导航：收起时 4 个主入口 + 「更多」，展开后收纳其余入口。
+       ⚠️ 全部 7 个原有入口都保留在此（总账/项目/账户移入 #navStack），一个不少。 -->
+  <nav class="tabbar" id="tabbar">
+    <button class="tab is-active" data-go="home">
+      <span class="tab__icon">▤</span><span class="tab__text" data-i18n="流水">流水</span>
+    </button>
+    <button class="tab" data-go="stats">
+      <span class="tab__icon">◔</span><span class="tab__text" data-i18n="统计">统计</span>
+    </button>
+    <button class="tab tab--fab" data-go="add">
+      <span class="tab__fab">＋</span>
+    </button>
+    <!-- Wallet 2.0：真实余额钱包（主入口） -->
+    <button class="tab" data-go="wallet2">
+      <span class="tab__icon">👛</span><span class="tab__text" data-i18n="钱包">钱包</span>
+    </button>
+    <!-- 更多：只展开/收起，不跳转（无 data-go） -->
+    <button class="tab tab--more" id="tabMore" aria-expanded="false" aria-controls="navStack"
+            data-i18n-attr="aria-label:更多">
+      <span class="tab__icon" id="tabMoreIco">⋯</span>
+      <span class="tab__text" data-i18n="更多">更多</span>
+      <span class="tab__dot" id="tabMoreDot" aria-hidden="true"></span>
+    </button>
+
+    <!-- 堆叠展开区（默认收起；绝对定位，不挤压页面内容） -->
+    <div class="navstack" id="navStack" role="menu" data-i18n-attr="aria-label:更多入口" aria-label="更多入口">
+      <p class="navstack__head" data-i18n="更多入口">更多入口</p>
+      <button class="navstack__row tab" data-go="total" role="menuitem">
+        <span class="navstack__ico">◈</span>
+        <span class="navstack__txt" data-i18n="总账">总账</span>
+        <span class="navstack__arrow">›</span>
+      </button>
+      <button class="navstack__row tab" data-go="proj" role="menuitem">
+        <span class="navstack__ico">▦</span>
+        <span class="navstack__txt" data-i18n="项目">项目</span>
+        <span class="navstack__arrow">›</span>
+      </button>
+      <!-- 旧「钱包」实际是资产负债账 → 正名为「账户」 -->
+      <button class="navstack__row tab" data-go="wallet" role="menuitem">
+        <span class="navstack__ico">🏦</span>
+        <span class="navstack__txt" data-i18n="账户">账户</span>
+        <span class="navstack__arrow">›</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- ============ 弹层：右上角 ⋮ 更多菜单 ============ -->
+  <div class="sheet" id="sheetSvMenu" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="更多">更多</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <button class="svmenuitem" id="menuSavings">
+          <span class="svmenuitem__ico" style="background:#2f9e6e">💰</span>
+          <span class="svmenuitem__body">
+            <span class="svmenuitem__name" data-i18n="存钱计划">存钱计划</span>
+            <span class="svmenuitem__hint" data-i18n="灵活存钱 · 52周 · 存单 · 定额">灵活存钱 · 52周 · 存单 · 定额</span>
+          </span>
+          <span class="svmenuitem__go">›</span>
+        </button>
+        <button class="svmenuitem" id="menuSettings">
+          <span class="svmenuitem__ico" style="background:#5c6bc0">⚙️</span>
+          <span class="svmenuitem__body">
+            <span class="svmenuitem__name" data-i18n="设置">设置</span>
+            <span class="svmenuitem__hint" data-i18n="外观模式 · 主题 · 语言 · 数据备份">外观模式 · 主题 · 语言 · 数据备份</span>
+          </span>
+          <span class="svmenuitem__go">›</span>
+        </button>
+        <button class="svmenuitem" id="menuAi">
+          <span class="svmenuitem__ico" style="background:#7c5cff">🤖</span>
+          <span class="svmenuitem__body">
+            <span class="svmenuitem__name" data-i18n="AI 助手">AI 助手</span>
+            <span class="svmenuitem__hint" data-i18n="消费分析 · 对话 · 智能记账">消费分析 · 对话 · 智能记账</span>
+          </span>
+          <span class="svmenuitem__go">›</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：添加计划（选存钱法） ============ -->
+  <div class="sheet" id="sheetSvAdd" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="添加计划">添加计划</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body" id="svMethodList"></div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：新建计划参数 ============ -->
+  <div class="sheet" id="sheetSvForm" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 id="svFormTitle" data-i18n="新建计划">新建计划</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body" id="svFormBody"></div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：计划详情 ============ -->
+  <div class="sheet" id="sheetSvPlan" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="计划详情">计划详情</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__scroll" id="svPlanBody"></div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：项目详情（跨月连续余额 + 关联计划） ============ -->
+  <div class="sheet" id="sheetProjDetail" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 id="pdTitle" data-i18n="项目详情">项目详情</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__scroll" id="pdBody"></div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：存钱计划编辑（名称 / 关联项目） ============ -->
+  <div class="sheet" id="sheetSvEdit" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="编辑计划关联">编辑计划关联</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="field">
+          <label class="field__label" data-i18n="计划名称">计划名称</label>
+          <input type="text" class="noteinput" id="svEditName" maxlength="24">
+        </div>
+        <div class="field">
+          <label class="field__label" data-i18n="关联项目">关联项目</label>
+          <select class="noteinput" id="svEditProject"></select>
+        </div>
+        <button class="pad__save" id="svEditSave" data-i18n="保存修改">保存修改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：项目选择 ============ -->
+  <div class="sheet" id="sheetOwner" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="记入哪个项目">记入哪个项目</h3>
+        <button class="sheet__x" data-close>✕</button>
+      </div>
+      <div class="sheet__body" id="ownerOptions"></div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：新建 / 编辑项目 ============ -->
+  <div class="sheet" id="sheetProj" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 id="projSheetTitle" data-i18n="新建项目">新建项目</h3>
+        <button class="sheet__x" data-close>✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="field">
+          <label class="field__label" data-i18n="项目名称">项目名称</label>
+          <input type="text" class="noteinput" id="pName" data-i18n-attr="placeholder:例如：考研上岸" placeholder="例如：考研上岸" maxlength="12">
+        </div>
+        <div class="field">
+          <label class="field__label" data-i18n="项目描述">项目描述</label>
+          <input type="text" class="noteinput" id="pDesc" data-i18n-attr="placeholder:这个项目的用途说明" placeholder="这个项目的用途说明" maxlength="40">
+        </div>
+        <div class="field">
+          <label class="field__label" data-i18n="图标">图标</label>
+          <div class="emojirow" id="pIcons"></div>
+        </div>
+        <div class="field">
+          <label class="field__label" data-i18n="主题色">主题色</label>
+          <div class="colorrow" id="pColors"></div>
+        </div>
+        <div class="field field--row">
+          <div>
+            <label class="field__label" data-i18n="计入总账户">计入总账户</label>
+            <p class="field__hint" data-i18n="关闭即为独立项目（不计入总账）：收支与余额独立核算，仍可在项目自身页面查看完整数据">关闭即为独立项目（不计入总账）：收支与余额独立核算，仍可在项目自身页面查看完整数据</p>
+          </div>
+          <button class="switch is-on" id="pIncTotal" role="switch" aria-checked="true"><i></i></button>
+        </div>
+        <div class="field">
+          <label class="field__label" data-i18n="初始余额">初始余额</label>
+          <p class="field__hint" id="pOpeningHint" data-i18n="留空表示保持未确认；生效日期当天的流水计入余额，之前的流水保留但不计入">留空表示保持未确认；生效日期当天的流水计入余额，之前的流水保留但不计入</p>
+          <input type="number" class="noteinput" id="pInitialBalance" step="0.01" placeholder="0.00">
+        </div>
+        <div class="field">
+          <label class="field__label" data-i18n="初始余额生效日期">初始余额生效日期</label>
+          <input type="date" class="noteinput" id="pInitialDate">
+        </div>
+        <button class="pad__save" id="pSave" data-i18n="创建项目">创建项目</button>
+        <button class="linkbtn" id="pDetail" data-i18n="查看跨月余额与关联计划" hidden>查看跨月余额与关联计划</button>
+        <button class="linkbtn" id="pDelete" data-i18n="删除该项目（账目移回日常）" hidden>删除该项目（账目移回日常）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：钱包 · 新建 / 编辑账户 ============ -->
+  <div class="sheet" id="sheetWalletAcc" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 id="wAccTitle" data-i18n="新建账户">新建账户</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="field">
+          <label class="field__label" for="wAccName" data-i18n="账户名称">账户名称</label>
+          <input type="text" class="noteinput" id="wAccName" maxlength="12" autocomplete="off"
+                 data-i18n-attr="placeholder:例如：招行信用卡" placeholder="例如：招行信用卡">
+        </div>
+        <div class="field">
+          <label class="field__label" data-i18n="账户类型">账户类型</label>
+          <div class="seg" id="wAccKind">
+            <button class="seg__btn is-active" data-akind="asset" data-i18n="资产">资产</button>
+            <button class="seg__btn" data-akind="debt" data-i18n="负债">负债</button>
+          </div>
+          <p class="field__hint" id="wAccKindHint" data-i18n="资产 = 手里的钱；负债 = 欠的款（如白条、信用卡）">资产 = 手里的钱；负债 = 欠的款（如白条、信用卡）</p>
+        </div>
+        <div class="field">
+          <label class="field__label" for="wAccProvider" data-i18n="账户渠道">账户渠道</label>
+          <select class="noteinput" id="wAccProvider">
+            <option value="alipay" data-i18n="支付宝">支付宝</option>
+            <option value="wechat" data-i18n="微信">微信</option>
+            <option value="bank" data-i18n="银行卡">银行卡</option>
+            <option value="jd" data-i18n="京东白条">京东白条</option>
+            <option value="custom" data-i18n="自定义账户">自定义账户</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="field__label" for="wAccOb" data-i18n="初始余额">初始余额</label>
+          <input type="text" class="noteinput" id="wAccOb" inputmode="decimal" autocomplete="off"
+                 value="0" placeholder="0">
+          <p class="field__hint" data-i18n="建账那一刻的钱或欠款；之后每一笔关联流水都会自动改变余额">建账那一刻的钱或欠款；之后每一笔关联流水都会自动改变余额</p>
+        </div>
+        <button class="pad__save" id="wAccSave" data-i18n="创建账户">创建账户</button>
+        <button class="linkbtn" id="wAccArchive" data-i18n="停用账户" hidden>停用账户</button>
+        <button class="linkbtn" id="wAccDelete" data-i18n="删除该账户" hidden>删除该账户</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：钱包 · 账户互转（资产 → 资产） ============ -->
+  <div class="sheet" id="sheetWalletTransfer" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="账户互转">账户互转</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="field">
+          <label class="field__label" for="wTfFrom" data-i18n="转出账户">转出账户</label>
+          <select class="noteinput" id="wTfFrom"></select>
+        </div>
+        <div class="field">
+          <label class="field__label" for="wTfTo" data-i18n="转入账户">转入账户</label>
+          <select class="noteinput" id="wTfTo"></select>
+        </div>
+        <div class="field">
+          <label class="field__label" for="wTfAmt" data-i18n="金额">金额</label>
+          <input type="text" class="noteinput" id="wTfAmt" inputmode="decimal" autocomplete="off"
+                 placeholder="0.00">
+        </div>
+        <div class="field">
+          <label class="field__label" for="wTfNote" data-i18n="备注（选填）">备注（选填）</label>
+          <input type="text" class="noteinput" id="wTfNote" maxlength="30" autocomplete="off">
+        </div>
+        <p class="field__hint" data-i18n="互转只是把钱换个账户放，不计入收入，也不计入支出。">互转只是把钱换个账户放，不计入收入，也不计入支出。</p>
+        <button class="pad__save" id="wTfSave" data-i18n="确认互转">确认互转</button>
+        <button class="linkbtn" id="wTfDelete" data-i18n="删除这笔互转" hidden>删除这笔互转</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：钱包 · 白条还款（资产 → 负债） ============ -->
+  <div class="sheet" id="sheetWalletRepay" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="白条还款">白条还款</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="field">
+          <label class="field__label" for="wRpFrom" data-i18n="来源账户">来源账户</label>
+          <select class="noteinput" id="wRpFrom"></select>
+        </div>
+        <div class="field">
+          <label class="field__label" for="wRpTo" data-i18n="目标账户">目标账户</label>
+          <select class="noteinput" id="wRpTo"></select>
+        </div>
+        <div class="field">
+          <label class="field__label" for="wRpAmt" data-i18n="金额">金额</label>
+          <input type="text" class="noteinput" id="wRpAmt" inputmode="decimal" autocomplete="off"
+                 placeholder="0.00">
+        </div>
+        <div class="field">
+          <label class="field__label" for="wRpNote" data-i18n="备注（选填）">备注（选填）</label>
+          <input type="text" class="noteinput" id="wRpNote" maxlength="30" autocomplete="off">
+        </div>
+        <p class="field__hint" data-i18n="还多少，现金就少多少、欠款就少多少；不计入支出。">还多少，现金就少多少、欠款就少多少；不计入支出。</p>
+        <button class="pad__save" id="wRpSave" data-i18n="确认还款">确认还款</button>
+        <button class="linkbtn" id="wRpDelete" data-i18n="删除这笔还款" hidden>删除这笔还款</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：钱包 · 记一笔时选择账户 ============ -->
+  <div class="sheet" id="sheetWalletPick" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="选哪个账户">选哪个账户</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body" id="wPickList"></div>
+    </div>
+  </div>
+
+  <!-- ================= Wallet 2.0 弹层组 ================= -->
+  <!-- 添加/编辑钱包 -->
+  <div class="sheet" id="sheetW2Edit" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 id="w2EditTitle" data-i18n="添加钱包">添加钱包</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="field">
+          <label class="field__label" data-i18n="类型">类型</label>
+          <div class="seg" id="w2TypeSeg">
+            <button class="seg__b is-active" data-w2type="wechat" data-i18n="微信">微信</button>
+            <button class="seg__b" data-w2type="alipay" data-i18n="支付宝">支付宝</button>
+            <button class="seg__b" data-w2type="bank" data-i18n="银行卡">银行卡</button>
+            <button class="seg__b" data-w2type="custom" data-i18n="其他">其他</button>
+          </div>
+        </div>
+        <div class="field" id="w2BankField" hidden>
+          <label class="field__label" for="w2Bank" data-i18n="银行">银行</label>
+          <select class="field__input" id="w2Bank"></select>
+        </div>
+        <div class="field">
+          <label class="field__label" for="w2Name" data-i18n="名称">名称</label>
+          <input type="text" class="field__input" id="w2Name" maxlength="24" autocomplete="off" data-i18n-attr="placeholder:例如：我的工行工资卡" placeholder="例如：我的工行工资卡">
+        </div>
+        <div class="field">
+          <label class="field__label" for="w2PurposeSel" data-i18n="资金用途">资金用途</label>
+          <select class="field__input" id="w2PurposeSel"></select>
+          <p class="field__hint" data-i18n="用途决定余额归入哪个分类，与账户类型无关">用途决定余额归入哪个分类，与账户类型无关</p>
+        </div>
+        <div class="field">
+          <label class="field__label" for="w2Ob" data-i18n="初始余额">初始余额</label>
+          <input type="number" class="field__input" id="w2Ob" inputmode="decimal" step="0.01" min="0" value="0">
+          <p class="field__hint" data-i18n="先填当前实际余额，之后由记账联动和转账自动更新">先填当前实际余额，之后由记账联动和转账自动更新</p>
+        </div>
+        <div class="field">
+          <label class="field__label" data-i18n="图标">图标</label>
+          <div class="w2-icons" id="w2Icons"></div>
+        </div>
+        <div class="field">
+          <label class="field__label" data-i18n="颜色">颜色</label>
+          <div class="w2-colors" id="w2Colors"></div>
+        </div>
+        <button class="pad__save" id="w2EditSave" data-i18n="保存钱包">保存钱包</button>
+        <button class="linkbtn" id="w2EditArchive" data-i18n="停用钱包" hidden>停用钱包</button>
+        <button class="linkbtn" id="w2EditDelete" data-i18n="删除钱包" hidden>删除钱包</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 钱包转账 -->
+  <div class="sheet" id="sheetW2Transfer" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="钱包转账">钱包转账</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="field">
+          <label class="field__label" for="w2TfFrom" data-i18n="转出钱包">转出钱包</label>
+          <select class="field__input" id="w2TfFrom"></select>
+        </div>
+        <div class="field">
+          <label class="field__label" for="w2TfTo" data-i18n="转入钱包">转入钱包</label>
+          <select class="field__input" id="w2TfTo"></select>
+        </div>
+        <div class="field">
+          <label class="field__label" for="w2TfAmount" data-i18n="金额">金额</label>
+          <input type="number" class="field__input" id="w2TfAmount" inputmode="decimal" step="0.01" min="0" data-i18n-attr="placeholder:0.00" placeholder="0.00">
+        </div>
+        <div class="field">
+          <label class="field__label" for="w2TfNote" data-i18n="备注（选填）">备注（选填）</label>
+          <input type="text" class="noteinput" id="w2TfNote" maxlength="30" autocomplete="off">
+        </div>
+        <p class="field__hint" data-i18n="资产只是换了位置，总资产不变">资产只是换了位置，总资产不变</p>
+        <button class="pad__save" id="w2TfSave" data-i18n="确认转账">确认转账</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 余额调整 -->
+  <div class="sheet" id="sheetW2Adjust" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="调整余额">调整余额</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="field">
+          <label class="field__label" for="w2AdjWallet" data-i18n="钱包">钱包</label>
+          <select class="field__input" id="w2AdjWallet"></select>
+        </div>
+        <p class="field__hint" id="w2AdjCurrent"></p>
+        <div class="field">
+          <label class="field__label" for="w2AdjTarget" data-i18n="调整为">调整为</label>
+          <input type="number" class="field__input" id="w2AdjTarget" inputmode="decimal" step="0.01" min="0" data-i18n-attr="placeholder:实际余额" placeholder="实际余额">
+        </div>
+        <div class="field">
+          <label class="field__label" for="w2AdjNote" data-i18n="备注（选填）">备注（选填）</label>
+          <input type="text" class="noteinput" id="w2AdjNote" maxlength="30" autocomplete="off">
+        </div>
+        <p class="field__hint" data-i18n="生成一条余额调整记录，不改写任何历史记账">生成一条余额调整记录，不改写任何历史记账</p>
+        <button class="pad__save" id="w2AdjSave" data-i18n="确认调整">确认调整</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 记一笔时：扣款/入账项目选择器 -->
+  <div class="sheet" id="sheetW2Pick" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 id="w2PickTitle" data-i18n="扣款项目">扣款项目</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body" id="w2PickList"></div>
+    </div>
+  </div>
+
+  <!-- 钱包流水 -->
+  <div class="sheet" id="sheetW2Statement" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 id="w2StTitle" data-i18n="钱包流水">钱包流水</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <p class="w2-st-bal" id="w2StBal"></p>
+        <div id="w2StList"></div>
+        <button class="linkbtn" id="w2StEdit" data-i18n="编辑钱包">编辑钱包</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 弹层：上周消费复盘 ============ -->
+  <div class="sheet" id="sheetReview" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 id="rvTitle" data-i18n="上周消费复盘">上周消费复盘</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="rvsum">
+          <div class="rvsum__row">
+            <span class="rvsum__key" id="rvBudgetKey" data-i18n="上期预算">上周预算</span>
+            <span class="rvsum__val" id="rvBudget">—</span>
+          </div>
+          <div class="rvsum__row">
+            <span class="rvsum__key" data-i18n="实际消费">实际消费</span>
+            <span class="rvsum__val" id="rvSpent">—</span>
+          </div>
+          <div class="rvsum__row">
+            <span class="rvsum__key" data-i18n="超出">超出</span>
+            <span class="rvsum__val is-over" id="rvOver">—</span>
+          </div>
+        </div>
+
+        <div class="rvtop" id="rvTop" hidden>
+          <div class="rvtop__label" data-i18n="超支最多">超支最多</div>
+          <div class="rvtop__row">
+            <span class="rvtop__ico" id="rvTopIco">🍜</span>
+            <span class="rvtop__name" id="rvTopName">—</span>
+            <span class="rvtop__val" id="rvTopVal">—</span>
+          </div>
+        </div>
+
+        <div class="rvbtns">
+          <button class="setbtn" id="rvGoBill" data-i18n="查看上周账单">查看上周账单</button>
+          <button class="setbtn setbtn--primary" id="rvAck" data-i18n="知道了">知道了</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<!-- ============ 弹层：预算设置 ============ -->
+  <div class="sheet" id="sheetBudget" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="设置预算">设置预算</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="seg bseg" id="bsSeg">
+          <button class="seg__btn is-active" data-bp="week" data-i18n="周">周</button>
+          <button class="seg__btn" data-bp="month" data-i18n="月">月</button>
+          <button class="seg__btn" data-bp="year" data-i18n="年">年</button>
+        </div>
+
+        <div class="field">
+          <label class="field__label" for="bInTotal" data-i18n="总预算">总预算</label>
+          <input type="text" class="noteinput binput" id="bInTotal"
+                 inputmode="decimal" placeholder="留空表示不限制" data-i18n-attr="placeholder:留空表示不限制" autocomplete="off">
+          <p class="field__hint" data-i18n="所有分类的支出都算在内。留空则不设总预算。">所有分类的支出都算在内。留空则不设总预算。</p>
+        </div>
+
+        <div class="field">
+          <label class="field__label" data-i18n="分类预算">分类预算</label>
+          <div class="bcatset" id="bCatSet"><!-- app.js 按CATS 渲染 --></div>
+          <p class="field__hint" data-i18n="只影响提醒与排序。没设预算的分类，其支出仍计入总预算。">只影响提醒与排序。没设预算的分类，其支出仍计入总预算。</p>
+        </div>
+
+        <div class="brow">
+          <button class="setbtn" id="bCancel" data-i18n="取消">取消</button>
+          <button class="setbtn setbtn--primary" id="bSave" data-i18n="保存">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 危险操作确认：清除所有数据（红警告 + 安全码双保险，防误触） -->
+  <div class="sheet sheet--alert" id="sheetWipe" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel dlgwipe">
+      <div class="sheet__head">
+        <h3 class="dlgwipe__title" data-i18n="危险操作：清除所有数据">危险操作：清除所有数据</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="dlgwipe__warn">
+        <span class="dlgwipe__icon" aria-hidden="true">⚠</span>
+        <p class="dlgwipe__lead" data-i18n="此操作将永久删除本机上的全部数据，且无法恢复！">此操作将永久删除本机上的全部数据，且无法恢复！</p>
+      </div>
+
+      <ul class="dlgwipe__list">
+        <li data-i18n="全部账单流水与项目">全部账单流水与项目</li>
+        <li data-i18n="全部预算设置">全部预算设置</li>
+        <li data-i18n="全部存钱计划与存入记录">全部存钱计划与存入记录</li>
+        <li data-i18n="主题、自定义背景与语言偏好">主题、自定义背景与语言偏好</li>
+      </ul>
+
+      <p class="dlgwipe__hint" data-i18n="如需保留，请先在数据与备份里导出。">如需保留，请先在数据与备份里导出。</p>
+
+      <label class="field__label" for="wipeCode" data-i18n="输入安全码以确认">输入安全码以确认</label>
+      <p class="dlgwipe__codehint"><span data-i18n="本次安全码">本次安全码</span><b class="dlgwipe__codeval" id="wipeCodeShown"></b></p>
+      <input type="text" class="noteinput dlgwipe__code" id="wipeCode" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" maxlength="12" data-i18n-attr="placeholder:请输入安全码" placeholder="请输入安全码">
+      <p class="dlgwipe__err" id="wipeCodeErr" hidden data-i18n="安全码不正确，无法清除">安全码不正确，无法清除</p>
+
+      <div class="setrow setrow--btns dlgwipe__btns">
+        <button class="setbtn" id="btnWipeCancel" data-i18n="取消">取消</button>
+        <button class="setbtn setbtn--wipe" id="btnWipeConfirm" disabled data-i18n="确认清除全部数据">确认清除全部数据</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 隐私说明 / AI 授权面板（阶段 1.5 落地）：事实性说明，绝不写未核实的承诺 -->
+  <div class="sheet" id="sheetPrivacy" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="隐私说明">隐私说明</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__scroll">
+        <div class="sheet__body">
+          <div class="privblock">
+            <h4 class="privblock__title" data-i18n="本地存储（不出设备）">本地存储（不出设备）</h4>
+            <p class="privblock__text" data-i18n="全部账单、项目、预算、存钱计划、主题与语言都保存在设备本地（应用私有存储），默认不上传、不共享。">全部账单、项目、预算、存钱计划、主题与语言都保存在设备本地（应用私有存储），默认不上传、不共享。</p>
+          </div>
+          <div class="privblock">
+            <h4 class="privblock__title" data-i18n="启用 AI 后才会发送">启用 AI 后才会发送</h4>
+            <p class="privblock__text" data-i18n="仅发送当前任务的汇总统计（月份、收支合计、分类占比、预算使用率、趋势），且不含逐笔账单与备注。">仅发送当前任务的汇总统计（月份、收支合计、分类占比、预算使用率、趋势），且不含逐笔账单与备注。</p>
+          </div>
+          <div class="privblock">
+            <h4 class="privblock__title" data-i18n="明确不发送">明确不发送</h4>
+            <p class="privblock__text" data-i18n="逐笔账单、备注、商户、用户身份信息、完整聊天记录与备份文件。">逐笔账单、备注、商户、用户身份信息、完整聊天记录与备份文件。</p>
+          </div>
+          <div class="privblock">
+            <h4 class="privblock__title" data-i18n="第三方服务">第三方服务</h4>
+            <p class="privblock__text" data-i18n="启用后，上述汇总数据通过加密 HTTPS 发送给 AI 服务处理；模型服务商与所在地区将在选定后补充。">启用后，上述汇总数据通过加密 HTTPS 发送给 AI 服务处理；模型服务商与所在地区将在选定后补充。</p>
+          </div>
+          <div class="privblock">
+            <h4 class="privblock__title" data-i18n="撤回方式">撤回方式</h4>
+            <p class="privblock__text" data-i18n="设置 → AI 与隐私 → 关闭 AI（撤回同意），或使用「清除所有数据」。撤回后不再发送任何 AI 请求，本地记账功能不受影响。">设置 → AI 与隐私 → 关闭 AI（撤回同意），或使用「清除所有数据」。撤回后不再发送任何 AI 请求，本地记账功能不受影响。</p>
+          </div>
+
+          <!-- 未同意：勾选 + 启用（默认不勾选，不得预勾选 / 默认同意） -->
+          <label class="privagree" id="aiAgreeRow">
+            <input type="checkbox" id="aiAgreeChk">
+            <span data-i18n="我已阅读并理解，同意按上述范围发送汇总数据">我已阅读并理解，同意按上述范围发送汇总数据</span>
+          </label>
+
+          <!-- 已同意：撤回提示 -->
+          <p class="privwarn" id="aiRevokeHint" hidden data-i18n="你已同意并启用 AI 分析；关闭后将停止发送任何数据，本地记账不受影响。">你已同意并启用 AI 分析；关闭后将停止发送任何数据，本地记账不受影响。</p>
+
+          <p class="field__hint" id="aiReconfirmHint" hidden data-i18n="隐私说明已更新，请重新阅读并确认。">隐私说明已更新，请重新阅读并确认。</p>
+        </div>
+      </div>
+      <div class="rvbtns">
+        <button class="setbtn" data-close data-i18n="关闭">关闭</button>
+        <button class="setbtn setbtn--primary" id="btnAiGrant" data-i18n="同意并启用" disabled>同意并启用</button>
+        <button class="setbtn setbtn--danger" id="btnAiRevokeOk" data-i18n="撤回同意" hidden>撤回同意</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 高级筛选 sheet：全部复用 .optrow / .seg / .chips，不新建组件 -->
+  <div class="sheet" id="sheetFilter" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="筛选">筛选</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__scroll">
+        <div class="sheet__body">
+          <div class="field">
+            <label class="field__label" data-i18n="收支">收支</label>
+            <div class="seg" id="fltType">
+              <button class="seg__btn is-active" data-ft="all" data-i18n="全部">全部</button>
+              <button class="seg__btn" data-ft="expense" data-i18n="支出">支出</button>
+              <button class="seg__btn" data-ft="income" data-i18n="收入">收入</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field__label" data-i18n="分类">分类</label>
+            <div class="chips chips--wrap" id="fltCats"></div>
+          </div>
+
+          <div class="field">
+            <label class="field__label" data-i18n="项目">项目</label>
+            <div id="fltProjects"></div>
+          </div>
+
+          <div class="field">
+            <label class="field__label" data-i18n="金额">金额</label>
+            <div class="chips chips--wrap" id="fltAmount"></div>
+          </div>
+
+          <div class="field">
+            <label class="field__label" data-i18n="排序">排序</label>
+            <div class="chips chips--wrap" id="fltSort"></div>
+          </div>
+
+          <p class="field__hint" data-i18n="筛选仅作用于当前月份，不改变任何已记录的数据。">筛选仅作用于当前月份，不改变任何已记录的数据。</p>
+        </div>
+      </div>
+      <div class="rvbtns">
+        <button class="setbtn" id="fltClear" data-i18n="清除筛选">清除筛选</button>
+        <button class="setbtn setbtn--primary" data-close data-i18n="完成">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导入确认 sheet：绝不静默覆盖，必须先让人看清要恢复什么 -->
+  <div class="sheet" id="sheetBackup" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="恢复备份">恢复备份</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <ul class="rulelist">
+          <li><span data-i18n="备份版本">备份版本</span>：<b id="bkSumVersion">—</b></li>
+          <li><span data-i18n="创建时间">创建时间</span>：<b id="bkSumTime2">—</b></li>
+          <li><span data-i18n="流水">流水</span>：<b id="bkSumRecords">0</b></li>
+          <li><span data-i18n="项目">项目</span>：<b id="bkSumProjects">0</b></li>
+          <li><span data-i18n="预算">预算</span>：<b id="bkSumBudgets">0</b></li>
+          <li><span data-i18n="存钱计划">存钱计划</span>：<b id="bkSumSavings">0</b></li>
+          <li><span data-i18n="自定义背景">自定义背景</span>：<b id="bkSumImg">—</b></li>
+        </ul>
+        <div class="hint" id="bkHint" data-i18n="恢复后，流水 / 项目 / 预算 / 主题将按备份覆盖">恢复后，流水 / 项目 / 预算 / 主题将按备份覆盖</div>
+        <div class="rvbtns">
+          <button class="setbtn" id="bkCancel" data-i18n="取消">取消</button>
+          <button class="setbtn setbtn--primary" id="bkConfirm" data-i18n="确认恢复">确认恢复</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 重复项目 ID 修复（Phase 10 / P3-2） ============ -->
+  <div class="sheet" id="sheetDupFix" hidden>
+    <div class="sheet__mask" data-close></div>
+    <div class="sheet__panel">
+      <div class="sheet__head">
+        <h3 data-i18n="处理重复项目">处理重复项目</h3>
+        <button class="sheet__x" data-close data-i18n-attr="aria-label:关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet__body">
+        <div class="hint" data-i18n="这些项目使用了相同的 ID。请选择要保留的那一个：流水与存钱计划的关联不会改变，只会保留所选项目的名称、图标和颜色。">这些项目使用了相同的 ID。请选择要保留的那一个：流水与存钱计划的关联不会改变，只会保留所选项目的名称、图标和颜色。</div>
+        <div id="dupFixBody"></div>
+        <div class="rvbtns">
+          <button class="setbtn" data-close data-i18n="稍后处理">稍后处理</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ Wallet PIN 全屏锁（未解锁时遮挡受保护页面，防闪现） ============ -->
+  <div class="wlk" id="walletLock" hidden>
+    <div class="wlk__mask"></div>
+    <div class="wlk__panel" role="dialog" aria-modal="true" aria-labelledby="wlkTitle">
+      <div class="wlk__ico" id="wlkIco">🔒</div>
+      <h3 class="wlk__title" id="wlkTitle" data-i18n="输入钱包密码">输入钱包密码</h3>
+      <p class="wlk__sub" id="wlkSub" data-i18n="请输入 6 位数字密码">请输入 6 位数字密码</p>
+      <div class="wlk__dots" id="wlkDots" aria-hidden="true">
+        <i></i><i></i><i></i><i></i><i></i><i></i>
+      </div>
+      <p class="wlk__err" id="wlkErr" role="alert"></p>
+      <div class="wlk__pad" id="wlkPad">
+        <button class="wlk__key" data-k="1">1</button>
+        <button class="wlk__key" data-k="2">2</button>
+        <button class="wlk__key" data-k="3">3</button>
+        <button class="wlk__key" data-k="4">4</button>
+        <button class="wlk__key" data-k="5">5</button>
+        <button class="wlk__key" data-k="6">6</button>
+        <button class="wlk__key" data-k="7">7</button>
+        <button class="wlk__key" data-k="8">8</button>
+        <button class="wlk__key" data-k="9">9</button>
+        <button class="wlk__key wlk__key--ghost" tabindex="-1" aria-hidden="true"></button>
+        <button class="wlk__key" data-k="0">0</button>
+        <button class="wlk__key" data-k="del" data-i18n-attr="aria-label:删除" aria-label="删除">⌫</button>
+      </div>
+      <div class="wlk__foot">
+        <button class="linkbtn" id="wlkForgot" data-i18n="忘记密码？" hidden>忘记密码？</button>
+        <button class="linkbtn" id="wlkCancel" data-i18n="返回" hidden>返回</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+</div>
+</div>
+
+<!-- AI 宠物容器：置于所有 .page / .sheet 之外，不参与文档流、不挤压账务布局 -->
+<div id="aiPetRoot"></div>
+
+<!-- DEMO ONLY: 首次访问注入合成演示数据；冻结生产源码不含此行 -->
+<script src="demo-seed-loader.js"></script>
+<script src="js/store.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/i18n.js"></script>
+<script src="js/theme.js"></script>
+<script src="js/budget.js"></script>
+<script src="js/savings.js"></script>
+<script src="js/analytics.js"></script>
+<script src="js/backup.js"></script>
+<script src="js/search.js"></script>
+<script src="js/ai-service.js"></script>
+<script src="js/ai-live.js"></script>
+<script src="js/ai-debug.js"></script>
+<script src="js/ai-consent.js"></script>
+<script src="js/pet-themes.js"></script>
+<script src="js/ai-pet.js"></script>
+<script src="js/quote.js"></script>
+<script src="js/wallet.js"></script>
+<script src="js/wallet2-core.js"></script>
+<script src="js/wallet-lock.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

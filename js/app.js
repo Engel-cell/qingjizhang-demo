@@ -5621,7 +5621,11 @@ Theme.init();                      // 智慧主题：独立 key，不参与任�
 Budget.init();                     // 预算：独立 key，只读 Store，不写账务
 Savings.init();                    // 存钱：独立 key，与账务完全隔离
 syncBgLayer();// 有存图才插入 .bgimg，无图则完全不进DOM
-App.homeMonth = curMonth();
+// 已加载公开演示数据时，让首屏显示冻结种子的流水月份。
+const demoSeedStatus = window.__demoSeed?.reason;
+App.homeMonth = demoSeedStatus === 'seeded' || demoSeedStatus === 'already-initialized'
+  ? '2026-10'
+  : curMonth();
 App.statMonth = curMonth();
 App.form = blankForm('daily');
 bindEvents();
